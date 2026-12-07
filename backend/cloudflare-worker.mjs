@@ -5,6 +5,8 @@
  * Never expose storage keys or the admin token to browsers.
  * KV is eventually consistent: do not use it as a payment or production ledger.
  */
+import { followUp, followUpPage } from "./follow-up.mjs";
+
 const json=(data,status=200,headers={})=>new Response(JSON.stringify(data),{status,headers:{"content-type":"application/json; charset=utf-8","cache-control":"no-store",...headers}});
 const error=(message,status=400)=>json({error:message},status);
 const validEmail=s=>typeof s==="string"&&s.length<=254&&/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(s);
@@ -17,9 +19,14 @@ function admin(request,env){const expected=env.ADMIN_TOKEN;const received=reques
 async function load(env,id){const item=await env.ORDERS.get("order:"+id,"json");return item||null;}
 export default {async fetch(request,env){
  const headers=cors(request,env),origin=request.headers.get("Origin"),url=new URL(request.url),path=url.pathname;
+ if(request.method==="GET"&&path==="/admin/follow-up")return new Response(followUpPage,{headers:{
+  "content-type":"text/html; charset=utf-8","cache-control":"no-store","referrer-policy":"no-referrer",
+  "content-security-policy":"default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; img-src blob:; form-action 'none'; frame-ancestors 'none'; base-uri 'none'"
+ }});
  if(request.method==="OPTIONS")return new Response(null,{status:204,headers});
  // Browser write operations must originate from the configured storefront.
- if(request.method==="POST"&&origin!==env.ALLOWED_ORIGIN)return json({error:"Origin not allowed"},403,headers);
+ const consoleProofUpload=origin===url.origin&&/^\/api\/admin\/customizations\/[a-f0-9-]{36}\/proof$/.test(path);
+ if(request.method==="POST"&&origin!==env.ALLOWED_ORIGIN&&!consoleProofUpload)return json({error:"Origin not allowed"},403,headers);
  try{
  if(path==="/api/customizations"&&request.method==="POST"){
   const length=Number(request.headers.get("content-length")||0);
@@ -41,13 +48,27 @@ export default {async fetch(request,env){
   try{await env.ORDERS.put("order:"+id,JSON.stringify(record));}catch(e){await env.ORDERS.delete(key);throw e;}
   return json({customizationId:id,status:"draft",message:"Customization request received; payment has NOT been taken."},201,headers);
  }
- const matchAdmin=path.match(/^\/api\/admin\/customizations\/([a-f0-9-]{36})(?:\/(photo|proof))?$/);
+ if(path==="/api/admin/customizations/follow-ups"&&request.method==="GET"){
+  if(!admin(request,env))return json({error:"Unauthorized"},401,headers);
+  const cursor=url.searchParams.get("cursor")||undefined;
+  const page=await env.ORDERS.list({prefix:"order:",limit:20,cursor});
+  const records=await Promise.all(page.keys.map(key=>env.ORDERS.get(key.name,"json")));
+  const items=records.filter(record=>record?.productId==="p1").map(({customizationId,petName})=>({customizationId,petName}));
+  return json({items,cursor:page.list_complete?null:page.cursor},200,headers);
+ }
+ const matchAdmin=path.match(/^\/api\/admin\/customizations\/([a-f0-9-]{36})(?:\/(photo|proof|follow-up|approved-proof))?$/);
  if(matchAdmin){
   if(!admin(request,env))return json({error:"Unauthorized"},401,headers);
   const record=await load(env,matchAdmin[1]);if(!record)return json({error:"Not found"},404,headers);
-  if(request.method==="GET"&&matchAdmin[2]==="photo"){
-   const object=await env.ORDERS.getWithMetadata(record.photoObjectKey,'arrayBuffer');
-   if(!object.value)return json({error:"Original photo not found"},404,headers);
+  if(request.method==="GET"&&matchAdmin[2]==="follow-up"){
+   if(record.productId!=="p1")return json({error:"Follow-up is available for acrylic charms"},404,headers);
+   return json(followUp(record),200,headers);
+  }
+  if(request.method==="GET"&&["photo","approved-proof"].includes(matchAdmin[2])){
+   const key=matchAdmin[2]==="photo"?record.photoObjectKey:record.proofStatus==="approved"?record.proofObjectKey:null;
+   if(!key)return json({error:"Image not available"},404,headers);
+   const object=await env.ORDERS.getWithMetadata(key,'arrayBuffer');
+   if(!object.value)return json({error:"Image not available"},404,headers);
    return new Response(object.value,{status:200,headers:{"content-type":object.metadata?.contentType||"application/octet-stream","cache-control":"no-store",...headers}});
   }
   if(request.method==="GET"&&!matchAdmin[2])return json(record,200,headers);
@@ -57,12 +78,13 @@ export default {async fetch(request,env){
    if(!(proof instanceof File)||!allowedTypes.has(proof.type)||proof.size<1||proof.size>maxBytes)return json({error:"Upload a JPEG, PNG or WebP proof up to 8 MB"},400,headers);
    const bytes=new Uint8Array(await proof.arrayBuffer());
    if(!isImage(bytes,proof.type))return json({error:"Proof image content does not match its file type"},400,headers);
-   const proofKey="private/proofs/"+record.customizationId+"."+allowedTypes.get(proof.type);
-   await env.ORDERS.put(proofKey,bytes.buffer,{metadata:{contentType:proof.type}});
    const token=crypto.randomUUID()+"-"+crypto.randomUUID(),hash=await encode(token);
+   const proofKey="private/proofs/"+record.customizationId+"/"+hash+"."+allowedTypes.get(proof.type);
+   await env.ORDERS.put(proofKey,bytes.buffer,{metadata:{contentType:proof.type}});
+   await env.ORDERS.put("proof:"+hash,record.customizationId,{expirationTtl:60*60*24*14});
+   record.proofTokenHash=hash;
    record.proofObjectKey=proofKey;record.proofStatus="proof_sent";record.proofSentAt=new Date().toISOString();
    await env.ORDERS.put("order:"+record.customizationId,JSON.stringify(record));
-   await env.ORDERS.put("proof:"+hash,record.customizationId,{expirationTtl:60*60*24*14});
    const proofUrl=new URL("/proof-review.html",env.ALLOWED_ORIGIN);
    proofUrl.searchParams.set("token",token);proofUrl.searchParams.set("api",new URL(request.url).origin);
    return json({proofUrl:proofUrl.toString(),expiresInDays:14,status:"proof_sent"},200,headers);
@@ -70,10 +92,11 @@ export default {async fetch(request,env){
  }
  const matchProof=path.match(/^\/api\/proof\/([a-f0-9-]{73})(?:\/(image|respond))?$/);
  if(matchProof){
-  const id=await env.ORDERS.get("proof:"+await encode(matchProof[1]));
+  const hash=await encode(matchProof[1]);
+  const id=await env.ORDERS.get("proof:"+hash);
   if(!id)return json({error:"Invalid or expired proof link"},404,headers);
   const record=await load(env,id);
-  if(!record||record.proofStatus!=="proof_sent")return json({error:"Proof is no longer awaiting review"},409,headers);
+  if(!record||record.proofStatus!=="proof_sent"||(record.proofTokenHash&&record.proofTokenHash!==hash))return json({error:"Proof is no longer awaiting review"},409,headers);
   if(request.method==="GET"&&matchProof[2]==="image"){
    if(!record.proofObjectKey)return json({error:"Design proof is not available"},404,headers);
    const object=await env.ORDERS.getWithMetadata(record.proofObjectKey,'arrayBuffer');
@@ -88,7 +111,7 @@ export default {async fetch(request,env){
    record.proofStatus=decision;record.approvedAt=decision==="approved"?new Date().toISOString():null;
    if(decision==="revision_requested")record.revisionNotes=String(body.notes);
    await env.ORDERS.put("order:"+id,JSON.stringify(record));
-   await env.ORDERS.delete("proof:"+await encode(matchProof[1]));
+   await env.ORDERS.delete("proof:"+hash);
    return json({customizationId:id,proofStatus:decision},200,headers);
   }
  }
