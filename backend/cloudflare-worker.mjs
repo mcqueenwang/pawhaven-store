@@ -96,7 +96,13 @@ export default {async fetch(request,env){
   const id=await env.ORDERS.get("proof:"+hash);
   if(!id)return json({error:"Invalid or expired proof link"},404,headers);
   const record=await load(env,id);
-  if(!record||record.proofStatus!=="proof_sent"||(record.proofTokenHash&&record.proofTokenHash!==hash))return json({error:"Proof is no longer awaiting review"},409,headers);
+  if(!record||(record.proofTokenHash&&record.proofTokenHash!==hash))return json({error:"Proof is no longer awaiting review"},409,headers);
+  if(record.proofStatus!=="proof_sent"){
+   if(request.method==="GET"&&!matchProof[2]&&["approved","revision_requested"].includes(record.proofStatus)){
+    return json({proofStatus:record.proofStatus},200,headers);
+   }
+   return json({error:"Proof is no longer awaiting review"},409,headers);
+  }
   if(request.method==="GET"&&matchProof[2]==="image"){
    if(!record.proofObjectKey)return json({error:"Design proof is not available"},404,headers);
    const object=await env.ORDERS.getWithMetadata(record.proofObjectKey,'arrayBuffer');
@@ -111,7 +117,7 @@ export default {async fetch(request,env){
    record.proofStatus=decision;record.approvedAt=decision==="approved"?new Date().toISOString():null;
    if(decision==="revision_requested")record.revisionNotes=String(body.notes);
    await env.ORDERS.put("order:"+id,JSON.stringify(record));
-   await env.ORDERS.delete("proof:"+hash);
+   // Keep the expiring link as a read-only receipt after a decision.
    return json({customizationId:id,proofStatus:decision},200,headers);
   }
  }
