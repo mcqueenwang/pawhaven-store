@@ -325,6 +325,13 @@ html{scroll-padding-top:90px}
 @media(max-width:560px){.brand-lockup{width:164px;height:44px}.footer-brand .brand-lockup{width:185px;height:50px}}
 
 </style>
+<style>
+.preview-card.acrylic-mockup { overflow: visible; background: transparent; box-shadow: none; }
+.preview-card.acrylic-mockup::before { content: ""; position: absolute; width: 24px; height: 24px; border: 4px solid #b39b72; border-radius: 50%; top: -16px; left: calc(50% - 12px); }
+.preview-card.acrylic-mockup img { width: 81%; height: 88%; border: 8px solid #ffffffc9; border-radius: 38% 38% 32% 32%; box-shadow: 0 9px 22px #53493842; }
+.preview-card.acrylic-mockup .preview-label { display: none; }
+#acrylicPreview fieldset { margin: 10px 0; border: 1px solid var(--line); }
+</style>
 </head>
 <body>
 <div class="announcement">A little keepsake for your favorite soul <b>✦</b> Thoughtfully personalized, made just for them</div>
@@ -532,6 +539,18 @@ html{scroll-padding-top:90px}
 <div class="overlay" id="overlay"></div><aside class="drawer" id="drawer" aria-label="Shopping bag" role="dialog" aria-modal="true"><div class="drawer-head"><h2>Your little bag</h2><button class="close" id="closeCart" aria-label="Close bag">×</button></div><div class="cart-items" id="cartItems"></div><div class="cart-foot" id="cartFoot"></div></aside>
 <div class="modal-wrap" id="customModal"><div class="modal" role="dialog" aria-modal="true" aria-labelledby="customTitle"><div class="modal-img"><div class="preview-card" id="previewCard"><div class="preview-placeholder" id="previewPlaceholder"><span>♡</span>Your pet's photo<br>preview will appear here</div><img id="previewImg" alt="Your uploaded original pet photo preview" hidden><div class="preview-label" id="previewLabel">Your pet's name</div></div><p class="upload-preview-caption">Your original photo is shown here only as a local preview. PAWMOIRE's team will prepare the design proof manually.</p></div><div class="modal-content"><div class="eyebrow">Made personal, by our team</div><h2 id="customTitle">Personalize your keepsake</h2><p id="customProductText">A little keepsake, made around your favorite face.</p><div class="selected-options-summary" id="customSelectedOptions">Your selected product options will appear here.</div>
 <div class="field"><label for="petPhoto">1. Upload your original pet photo <span class="required-mark">*</span></label><input id="petPhoto" type="file" accept="image/*" required><div class="upload-hint">No need to remove the background. Please upload the clearest original photo you have. This demo previews the file locally; it does not send it to a server.</div></div>
+<section class="field" id="acrylicPreview" hidden aria-label="Acrylic keychain preview">
+  <p class="upload-hint">Free keychain mockup. Position your pet in the clear acrylic frame.</p>
+  <label for="keychainPosition">Photo position</label>
+  <input id="keychainPosition" type="range" min="0" max="100" value="50">
+  <button class="btn outline" id="simulateUpgrade" type="button">Try the $0.99 design upgrade demo</button>
+  <fieldset id="upgradeOptions" hidden>
+    <legend>Choose a simulated design</legend>
+    <label><input type="radio" name="upgradeDesign" value="natural"> True to photo</label>
+    <label><input type="radio" name="upgradeDesign" value="playful"> Playful</label>
+    <p class="upload-hint">These samples use local photo effects. No payment is taken.</p>
+  </fieldset>
+</section>
 <div class="field"><label for="customerEmail">2. Email for your design proof <span class="required-mark">*</span></label><input id="customerEmail" type="email" maxlength="120" placeholder="you@example.com" required><div class="upload-hint">In the live store, your proof and order updates will be sent to this address.</div></div>
 <div class="field"><label for="petName">3. Your pet's name (optional)</label><input id="petName" type="text" maxlength="32" placeholder="e.g. Mochi"></div>
 <div class="field"><label for="photoPreference">4. Photo framing preference</label><select id="photoPreference"><option>Our team may choose the best crop</option><option>Show the full pet if possible</option><option>Focus on the face and expression</option><option>Please contact me if the photo needs a better angle</option></select></div>
@@ -831,6 +850,63 @@ $('partnerForm')?.addEventListener('submit',e=>{e.preventDefault();showToast('Th
 document.querySelectorAll('[data-route]').forEach(b=>b.addEventListener('click',()=>{location.href='index.html?collection='+b.dataset.route}));
 
 renderProducts();renderBag();
+</script>
+<script>
+{
+  const photoInput = document.getElementById('petPhoto');
+  const image = document.getElementById('previewImg');
+  const card = document.getElementById('previewCard');
+  const panel = document.getElementById('acrylicPreview');
+  const options = document.getElementById('upgradeOptions');
+  const position = document.getElementById('keychainPosition');
+  let photoVersion = 0;
+
+  function resetMockup() {
+    panel.hidden = true;
+    options.hidden = true;
+    card.classList.remove('acrylic-mockup', 'mock-playful');
+    options.querySelectorAll('input').forEach(input => { input.checked = false; });
+    position.value = '50';
+    image.style.objectPosition = '';
+  }
+
+  new MutationObserver(() => {
+    if (!document.getElementById('customModal').classList.contains('open')) {
+      photoVersion++;
+      resetMockup();
+    }
+  }).observe(document.getElementById('customModal'), { attributes: true, attributeFilter: ['class'] });
+
+  photoInput.addEventListener('change', async () => {
+    const version = ++photoVersion;
+    resetMockup();
+    const file = photoInput.files[0];
+    if (currentProduct?.id !== 'p1' || !file) return;
+    const url = URL.createObjectURL(file);
+    try {
+      const localImage = new Image();
+      localImage.src = url;
+      await localImage.decode();
+      if (version !== photoVersion) return;
+      panel.hidden = false;
+      card.classList.add('acrylic-mockup');
+    } catch {
+      if (version === photoVersion) showToast('This photo could not be opened. Try a JPEG or PNG.');
+    } finally {
+      URL.revokeObjectURL(url);
+    }
+  });
+  position.addEventListener('input', () => {
+    image.style.objectPosition = position.value + '% center';
+  });
+  document.getElementById('simulateUpgrade').addEventListener('click', () => {
+    options.hidden = false;
+    options.querySelector('input').focus();
+  });
+  options.addEventListener('change', event => {
+    card.classList.toggle('mock-playful', event.target.value === 'playful');
+  });
+}
 </script>
 </body>
 </html>
