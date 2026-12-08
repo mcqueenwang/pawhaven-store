@@ -52,10 +52,19 @@ footer{margin-top:22px;color:var(--muted);font-size:10px}
  const $=id=>document.getElementById(id),endpoint='/api/proof/'+encodeURIComponent(token||'');
  async function request(path,options={}){const r=await fetch(api+path,{...options,headers:{'content-type':'application/json',...(options.headers||{})}});let data={};try{data=await r.json()}catch{}if(!r.ok)throw new Error(data.error||'Unable to complete this request.');return data}
  function fail(e){$('status').textContent=e.message;$('status').classList.add('error');$('message').textContent='Please contact PAWMOIRE if this link does not work.'}
+ function showReceipt(decision){
+  $('heading').textContent='Your design review';
+  $('decision').hidden=true;
+  $('revision').hidden=true;
+  $('proof').hidden=true;
+  $('status').textContent=decision==='approved'?'Thank you. Your design is approved. PAWMOIRE can now move it to production.':'Your revision request has been sent to PAWMOIRE. Production will wait until you approve an updated proof.';
+  $('message').textContent='Your response has been recorded.';
+ }
  async function init(){
   if(!token){fail(new Error('This review link is incomplete.'));return}
   try{
    const data=await request(endpoint);
+   if(['approved','revision_requested'].includes(data.proofStatus)){showReceipt(data.proofStatus);return}
    if(data.proofStatus!=='proof_sent')throw new Error('This design is no longer awaiting review.');
    $('heading').textContent=data.petName?data.petName+"'s design is ready.":'Your design is ready to review.';
    $('status').textContent='Please review the proof carefully. Your approval is required before production.';
@@ -65,7 +74,7 @@ footer{margin-top:22px;color:var(--muted);font-size:10px}
  }
  async function decide(decision,notes){
   $('approve').disabled=true;$('showRevision').disabled=true;$('sendRevision').disabled=true;
-  try{await request(endpoint+'/respond',{method:'POST',body:JSON.stringify({decision,notes})});$('decision').hidden=true;$('status').textContent=decision==='approved'?'Thank you. Your design is approved. PAWMOIRE can now move it to production.':'Your revision request has been sent to PAWMOIRE. Production will wait until you approve an updated proof.';$('message').textContent='Your response has been recorded.'}
+  try{await request(endpoint+'/respond',{method:'POST',body:JSON.stringify({decision,notes})});showReceipt(decision)}
   catch(e){$('approve').disabled=false;$('showRevision').disabled=false;$('sendRevision').disabled=false;fail(e)}
  }
  $('approve').addEventListener('click',()=>{if(confirm('Approve this design? Production may begin after approval.'))decide('approved','')});
